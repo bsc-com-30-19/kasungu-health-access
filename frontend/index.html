@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kasungu Health Access</title>
+  <meta name="description" content="Database-driven web map of health facility accessibility in Kasungu District, Malawi (PostGIS + Flask + Leaflet).">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+  <!-- ======================= SIDE PANEL ======================= -->
+  <aside class="panel" id="panel">
+    <header class="panel-head">
+      <h1>Kasungu Health Access</h1>
+      <p class="sub">How far do people live from a health facility? Kasungu District, Malawi. All analysis runs in PostGIS.</p>
+    </header>
+
+    <!-- 1. Analysis controls (F6, F10) -->
+    <section class="card">
+      <h2>1. Analysis settings</h2>
+      <label class="field-label" for="distance">Catchment distance: <strong id="distanceLabel">5.0 km</strong></label>
+      <input type="range" id="distance" min="1" max="20" step="0.5" value="5">
+      <div class="chips">
+        <button class="chip" data-km="5">5 km</button>
+        <button class="chip" data-km="8">8 km</button>
+        <button class="chip" data-km="10">10 km</button>
+      </div>
+
+      <div class="field-label">Facility types used in the analysis</div>
+      <div class="types" id="typeFilter">
+        <label><input type="checkbox" value="Hospital" checked><span class="dot" style="--c:var(--hospital)"></span>Hospital</label>
+        <label><input type="checkbox" value="Health Centre" checked><span class="dot" style="--c:var(--hcentre)"></span>Health Centre</label>
+        <label><input type="checkbox" value="Dispensary" checked><span class="dot" style="--c:var(--dispensary)"></span>Dispensary</label>
+        <label><input type="checkbox" value="Clinic" checked><span class="dot" style="--c:var(--clinic)"></span>Clinic</label>
+      </div>
+
+      <label class="toggle"><input type="checkbox" id="dissolve"> Merge buffers into one served area</label>
+      <p class="status" id="status" role="status">Loading…</p>
+    </section>
+
+    <!-- 2. Summary (F8) -->
+    <section class="card">
+      <h2>2. Summary <span class="muted" id="summaryFor"></span></h2>
+      <div class="stats">
+        <div class="stat"><span class="num" id="sFacilities">–</span><span class="lbl">facilities in Kasungu <small id="sBorder"></small></span></div>
+        <div class="stat good"><span class="num" id="sPctServed">–</span><span class="lbl">of people within reach</span></div>
+        <div class="stat bad"><span class="num" id="sUnderPop">–</span><span class="lbl">people underserved</span></div>
+        <div class="stat bad"><span class="num" id="sUnderVil">–</span><span class="lbl">underserved settlements <small id="sVilTotal"></small></span></div>
+        <div class="stat"><span class="num" id="sAvgDist">–</span><span class="lbl">average distance to nearest facility</span></div>
+        <div class="stat"><span class="num" id="sArea">–</span><span class="lbl">of district area inside catchments</span></div>
+      </div>
+      <p class="note" id="sFarthest"></p>
+    </section>
+
+    <!-- 3. Click on the map (F5, F9) -->
+    <section class="card">
+      <h2>3. Click on the map</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-mode="nearest" role="tab">Find nearest facility</button>
+        <button class="tab" data-mode="report" role="tab">Submit a report</button>
+      </div>
+
+      <div id="nearestBox" class="mode-box">
+        <p class="hint">Click anywhere on the map to find the nearest facility and the straight-line distance.</p>
+        <div id="nearestResult"></div>
+      </div>
+
+      <form id="reportForm" class="mode-box hidden" novalidate>
+        <p class="hint">Click the map to place the report, then fill in the form.</p>
+        <label class="field-label" for="rType">Report type</label>
+        <select id="rType" required>
+          <option value="suggested_facility">Suggest a new facility here</option>
+          <option value="facility_problem">Problem at a facility</option>
+          <option value="data_error">Error in the map data</option>
+          <option value="other">Other</option>
+        </select>
+        <div id="impactBox" class="impact hidden"></div>
+        <label class="field-label" for="rFacility">Related facility (optional)</label>
+        <select id="rFacility"><option value="">None</option></select>
+        <label class="field-label" for="rDesc">Description</label>
+        <textarea id="rDesc" rows="3" maxlength="1000" required placeholder="e.g. People here walk more than 10 km to Mtunthama Health Centre"></textarea>
+        <label class="field-label" for="rName">Your name (optional)</label>
+        <input type="text" id="rName" maxlength="100">
+        <p class="coords" id="rCoords">Location: not set. Click the map.</p>
+        <button type="submit" class="btn primary" id="rSubmit">Save report to database</button>
+        <p class="status" id="rStatus" role="status"></p>
+      </form>
+    </section>
+
+    <!-- 4. Where are the underserved people? -->
+    <section class="card">
+      <h2>4. Underserved people by Traditional Authority</h2>
+      <div class="table-wrap">
+        <table id="taTable">
+          <thead><tr><th>TA</th><th class="r">Underserved</th><th class="r">%</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5. Best new sites -->
+    <section class="card">
+      <h2>5. Where should new facilities go?</h2>
+      <p class="hint">Greedy "maximal covering" search in PostGIS: picks the sites that would bring the most underserved people within the chosen distance.</p>
+      <button class="btn" id="bestSitesBtn">Find 5 best new sites</button>
+      <ol id="bestSites" class="sites"></ol>
+    </section>
+
+    <!-- 6. Reports + downloads -->
+    <section class="card">
+      <h2>6. Saved reports <span class="muted" id="reportCount"></span></h2>
+      <ul id="reportList" class="reports"></ul>
+    </section>
+
+    <section class="card">
+      <h2>7. Download results</h2>
+      <div class="downloads">
+        <a class="btn" id="dlCsv" href="#">Underserved settlements (CSV)</a>
+        <a class="btn" id="dlGeo" href="#">Underserved settlements (GeoJSON)</a>
+        <a class="btn" id="dlAll" href="#">All settlements with distance (CSV)</a>
+      </div>
+    </section>
+
+    <footer class="sources">
+      <strong>Data:</strong> Ministry of Health facility list (DHIS2); GRID3 Settlement Extents v3.0;
+      HDX admin boundaries; NSO 2023 population projection; OpenStreetMap place names.
+      Distances are straight-line, in UTM zone 36S.
+    </footer>
+  </aside>
+
+  <!-- ======================= MAP ======================= -->
+  <main class="map-wrap">
+    <div id="map" aria-label="Map of Kasungu District"></div>
+  </main>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
